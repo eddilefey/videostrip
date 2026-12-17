@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VideoStrip — Results</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎬 VideoStrip — Results</h1>
+            <p class="subtitle">Job: {{ job_id }}</p>
+        </header>
+
+        <div id="error-banner" class="banner banner-error" style="display:none;"></div>
+
+        <main>
+            <!-- Summary -->
+            <section id="summary-section" class="card">
+                <h2>Summary</h2>
+                <div id="summary-content" class="loading">Loading...</div>
+            </section>
+
+            <!-- Timeline Visualization -->
+            <section id="timeline-section" class="card">
+                <h2>Timeline</h2>
+                <p class="hint">Green = person detected (included in output). Grey = no person (excluded).</p>
+                <div id="timeline" class="timeline-container">
+                    <div class="timeline-bar" id="timeline-bar"></div>
+                    <div class="timeline-markers" id="timeline-markers"></div>
+                </div>
+                <div id="timeline-tooltip" class="timeline-tooltip" style="display:none;"></div>
+            </section>
+
+            <!-- Segment Table -->
+            <section id="segments-section" class="card">
+                <h2>Segments</h2>
+                <div class="table-container">
+                    <table id="segments-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>In Timecode</th>
+                                <th>Out Timecode</th>
+                                <th>Duration</th>
+                                <th>Detected Window</th>
+                            </tr>
+                        </thead>
+                        <tbody id="segments-tbody">
+                            <tr><td colspan="5" class="loading">Loading...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Downloads -->
+            <section id="downloads-section" class="card">
+                <h2>Downloads</h2>
+                <div class="btn-group">
+                    <a id="download-video-btn" class="btn btn-primary" href="#">Download Video</a>
+                    <a id="download-annotated-btn" class="btn btn-primary" href="#">Download Annotated Video</a>
+                    <a id="download-json-btn" class="btn btn-secondary" href="#">Download JSON</a>
+                    <a id="download-txt-btn" class="btn btn-secondary" href="#">Download TXT</a>
+                </div>
+            </section>
+
+            <section class="card">
+                <a href="/" class="btn btn-secondary">← Back to Home</a>
+            </section>
+        </main>
+
+        <footer>
+            <p>VideoStrip — AI-powered person detection video trimming</p>
+        </footer>
+    </div>
+
+    <script>
+        const jobId = "{{ job_id }}";
+    </script>
+    <script src="/static/results.js"></script>
+</body>
+</html>

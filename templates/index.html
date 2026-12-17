@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VideoStrip — Person Detection Video Trimmer</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎬 VideoStrip</h1>
+            <p class="subtitle">Extract person-containing segments from video footage</p>
+            <div id="server-status" class="server-status">
+                <span class="status-indicator status-running"></span>
+                <span class="status-text">Backend: Running</span>
+                <button id="server-stop-btn" class="btn btn-danger btn-small">Stop Backend</button>
+            </div>
+        </header>
+
+        <div id="error-banner" class="banner banner-error" style="display:none;"></div>
+
+        <main>
+            <!-- Media Selection -->
+            <section id="media-section" class="card">
+                <h2>1. Select Video File</h2>
+                
+                <!-- Drive Filter -->
+                <div id="drive-filter" class="drive-filter" style="display:none;">
+                    <h3>Filter Drives:</h3>
+                    <div id="drive-checkboxes" class="drive-checkboxes"></div>
+                </div>
+                
+                <div id="media-list" class="media-list">
+                    <p class="loading">Scanning for media devices...</p>
+                </div>
+                <div id="video-list" class="video-list" style="display:none;">
+                    <h3>Video files:</h3>
+                    <div id="video-files"></div>
+                </div>
+                <div class="form-group">
+                    <label for="manual-path">Or enter path manually:</label>
+                    <input type="text" id="manual-path" placeholder="/path/to/video.mp4">
+                </div>
+            </section>
+
+            <!-- Settings -->
+            <section id="settings-section" class="card">
+                <h2>2. Settings</h2>
+                <div class="form-group">
+                    <label for="buffer-seconds">Max Buffer (seconds):</label>
+                    <input type="number" id="buffer-seconds" value="8" min="0" max="30" step="0.5">
+                    <span class="hint">Maximum buffer for a 100% confident detection. Actual buffer scales with detection confidence.</span>
+                </div>
+                <div class="form-group">
+                    <label for="min-confidence">Min Threshold (0.0 - 1.0):</label>
+                    <input type="number" id="min-confidence" value="0.6" min="0" max="1" step="0.05">
+                    <span class="hint">Minimum confidence required to consider a detection valid. Lower = more sensitive (more false positives), Higher = more strict (may miss some detections).</span>
+                </div>
+            </section>
+
+            <!-- Start Button -->
+            <section id="action-section" class="card">
+                <button id="start-btn" class="btn btn-primary" disabled>Start Processing</button>
+                <button id="cancel-btn" class="btn btn-danger" style="display:none;">Cancel</button>
+            </section>
+
+            <!-- Progress -->
+            <section id="progress-section" class="card" style="display:none;">
+                <h2>Processing</h2>
+                <div class="progress-bar-container">
+                    <div id="progress-bar" class="progress-bar" style="width: 0%;"></div>
+                </div>
+                <div id="progress-text" class="progress-text">Initializing...</div>
+                <div id="progress-stats" class="progress-stats"></div>
+            </section>
+
+            <!-- Results (shown after completion) -->
+            <section id="results-section" class="card" style="display:none;">
+                <h2>Results</h2>
+                <div id="results-summary"></div>
+                <div class="btn-group">
+                    <a id="view-results-btn" class="btn btn-secondary" href="#">View Full Results</a>
+                    <a id="download-video-btn" class="btn btn-primary" href="#">Download Video</a>
+                    <a id="download-json-btn" class="btn btn-secondary" href="#">Download JSON</a>
+                    <a id="download-txt-btn" class="btn btn-secondary" href="#">Download TXT</a>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <p>VideoStrip — AI-powered person detection video trimming</p>
+        </footer>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
