@@ -1,9 +1,8 @@
-"""Edge detector annotated video output: generates a video showing edge detection results.
+"""Frame-difference annotated video output: generates a video showing the change signal.
 
 This creates a separate video file showing:
-- Raw edge detection output
-- Background model (what MOG2 considers "background")
-- Novelty signal (what's classified as novel motion vs dampened)
+- Raw frame-difference / edge output (what changed between frames)
+- Novelty signal (what's classified as a novel spike vs dampened steady motion)
 - Visual distinction between dampened repetitive motion and detected novel motion
 - Timecode overlay in the bottom right
 """
@@ -25,6 +24,7 @@ class EdgeAnnotatedOutput:
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
         self._novelty_detector = None
+        self._prev_full_gray = None  # Full-res previous frame for the change visualization
     
     def _load_detector(self):
         """Load novelty detector."""
@@ -91,6 +91,11 @@ class EdgeAnnotatedOutput:
             # Seek to start time
             cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
             
+            # Reset frame-difference state so the first frame of this segment
+            # doesn't diff against the last frame of the previous segment
+            self._prev_full_gray = None
+            self._novelty_detector.reset_frame_state()
+            
             # Process frames until end time
             end_ms = end * 1000
             while True:
@@ -129,92 +134,89 @@ class EdgeAnnotatedOutput:
         return output_path
     
     def _create_edge_visualization(self, frame: np.ndarray) -> np.ndarray:
-        """Create visualization showing original image alongside edge detection and novelty analysis.
-        
+        """Create visualization showing original image alongside the change signal.
+
         Creates a split-screen view:
         - Left side: Original frame (unmodified)
-        - Right side: Edge detection visualization with novelty overlay
-        
+        - Right side: Frame-difference visualization with novelty overlay
+
+        The change mask is computed here at full resolution (self-contained,
+        using its own previous-frame state) so the display is crisp, while the
+        novelty score comes from the detector (which works at reduced res).
+
         Args:
             frame: Input frame (BGR format)
-            
+
         Returns:
             Annotated frame with split-screen visualization
         """
         # Convert to grayscale
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        
-        # Apply background subtraction
-        fg_mask = self._novelty_detector._bg_subtractor.apply(gray)
-        
-        # Remove shadows
-        fg_mask = cv2.threshold(fg_mask, 200, 255, cv2.THRESH_BINARY)[1]
-        
-        # Apply morphological operations
+
+        # Frame difference against the previous full-res frame
+        if self._prev_full_gray is not None:
+            diff = cv2.absdiff(gray, self._prev_full_gray)
+        else:
+            diff = np.zeros_like(gray)
+        self._prev_full_gray = gray
+
+        # Threshold to a change mask
+        _, change_mask = cv2.threshold(diff, config.NOVELTY_DIFF_THRESHOLD, 255, cv2.THRESH_BINARY)
+
+        # Morphological cleanup
         kernel = np.ones((5, 5), np.uint8)
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel)
-        
-        # Apply Canny edge detection
-        edges = cv2.Canny(fg_mask, 50, 150)
-        
-        # Calculate novelty score
+        change_mask = cv2.morphologyEx(change_mask, cv2.MORPH_OPEN, kernel)
+        change_mask = cv2.morphologyEx(change_mask, cv2.MORPH_CLOSE, kernel)
+
+        # Canny edges of the change mask (outlines of what changed)
+        edges = cv2.Canny(change_mask, 50, 150)
+
+        # Novelty score from the detector
         novelty_score = self._novelty_detector.detect_novelty(frame)
-        
-        # Create edge visualization overlay on original frame
+
+        # Build the visualization overlay on the original frame
         visualization = frame.copy()
-        
-        # Overlay edges in bright green on the original image
-        # This preserves the original image while showing edge data
+
+        # Outline changed regions in bright green
         edge_overlay = visualization.copy()
-        edge_overlay[edges > 0] = [0, 255, 0]  # Bright green for edges
-        
-        # Blend edges with original image (subtle overlay)
+        edge_overlay[edges > 0] = [0, 255, 0]
         visualization = cv2.addWeighted(visualization, 0.7, edge_overlay, 0.3, 0)
-        
-        # Color code based on novelty score
+
+        # Color code changed regions based on novelty score
         if novelty_score > config.NOVELTY_CONFIDENCE:
-            # Novel motion detected - highlight with red overlay on motion areas
+            # Novel spike - highlight changed areas in red
             overlay = visualization.copy()
-            overlay[fg_mask > 0] = [0, 0, 255]  # Red for novel motion
+            overlay[change_mask > 0] = [0, 0, 255]
             visualization = cv2.addWeighted(visualization, 0.6, overlay, 0.4, 0)
         elif novelty_score > 0.1:
-            # Dampened repetitive motion - subtle yellow tint on motion areas
+            # Dampened steady motion - subtle yellow tint on changed areas
             overlay = visualization.copy()
-            overlay[fg_mask > 0] = [0, 255, 255]  # Yellow for dampened motion
+            overlay[change_mask > 0] = [0, 255, 255]
             visualization = cv2.addWeighted(visualization, 0.8, overlay, 0.2, 0)
-        
-        # Create split-screen: left = original, right = edge visualization
+
+        # Create split-screen: left = original, right = change visualization
         h, w = frame.shape[:2]
-        
-        # Original frame (left side)
+
         original = frame.copy()
-        
-        # Edge visualization (right side)
-        edge_vis = visualization.copy()
-        
-        # Concatenate horizontally
-        combined = np.hstack([original, edge_vis])
-        
+        change_vis = visualization.copy()
+        combined = np.hstack([original, change_vis])
+
         # Add labels
         label_height = 40
         label_bar = np.zeros((label_height, w * 2, 3), dtype=np.uint8)
         label_bar[:] = [40, 40, 40]  # Dark gray background
-        
-        # Add text labels
+
         cv2.putText(label_bar, "ORIGINAL", (w // 2 - 60, 28),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
-        cv2.putText(label_bar, "EDGE DETECTION", (w + w // 2 - 100, 28),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
-        
-        # Add novelty score to the right side
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        cv2.putText(label_bar, "FRAME DIFFERENCE", (w + w // 2 - 110, 28),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+
         score_text = f"Novelty: {novelty_score:.2f}"
         cv2.putText(label_bar, score_text, (w + w // 2 - 80, 28),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-        
-        # Combine label bar with video
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
         final = np.vstack([label_bar, combined])
-        
+
         return final
     
     def _draw_timecode(self, frame: np.ndarray, timecode: str) -> np.ndarray:

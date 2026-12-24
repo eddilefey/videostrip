@@ -40,16 +40,15 @@ MEDIA_PATHS = [
 # Video file extensions to look for
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".mts", ".m2ts", ".mpg", ".mpeg"}
 
-# Novelty detection settings
+# Novelty detection settings (frame-difference based)
 NOVELTY_DETECTION_ENABLED = False  # Enable/disable novelty detection
 NOVELTY_CONFIDENCE = 0.6           # Minimum novelty score to consider a detection (higher = fewer false positives)
 NOVELTY_HISTORY_SIZE = 100         # Frames to keep for temporal analysis
 NOVELTY_MAX_WIDTH = 480            # Downscale width for analysis (motion fraction is scale-invariant)
-NOVELTY_WARMUP_FRAMES = 150        # Frames to let MOG2 learn the background before scoring
-NOVELTY_MIN_MOTION_AREA = 0.005    # Minimum fraction of frame with motion for a spike to count
-NOVELTY_BG_HISTORY = 500           # MOG2 history (frames for background model)
-NOVELTY_VAR_THRESHOLD = 50         # MOG2 variance threshold
-NOVELTY_DETECT_SHADOWS = True      # Enable shadow detection
+NOVELTY_WARMUP_FRAMES = 150        # Frames to build a reliable baseline before scoring
+NOVELTY_MIN_MOTION_AREA = 0.005    # Minimum fraction of frame that changed for a spike to count
+NOVELTY_DIFF_THRESHOLD = 25        # Grayscale change level (0-255) that counts as a pixel change
+NOVELTY_SPIKE_FACTOR = 4.0         # Minimum multiple of baseline change-area for a spike to count
 
 # Novelty detection buffer (separate from YOLO buffer)
 NOVELTY_BUFFER_SECONDS = 3.0       # Buffer for novelty detection segments (smaller than YOLO)

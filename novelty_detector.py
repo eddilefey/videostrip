@@ -1,11 +1,23 @@
-"""Edge-based novelty detection module.
+"""Frame-difference novelty detection module.
 
-Detects significant events (motion, lights changing) while filtering
-repetitive background motion (trees, water, clouds) using adaptive
-background subtraction and edge-weighted motion analysis.
+Detects significant events (sudden motion, lights changing, curtains being
+drawn) by measuring the frame-to-frame difference. A sudden change is, by
+definition, a large difference between consecutive frames - the most direct
+possible measurement of "something novel just happened".
 
-Hybrid approach: Uses GPU for grayscale conversion, thresholding, and
-morphological operations, while keeping MOG2 background subtraction on CPU.
+Repetitive background motion (swaying trees, rippling water, clouds) produces
+a *steady* level of frame difference. The temporal spike detector
+(baseline + MAD) normalizes that steady level away, so only genuine spikes
+above the baseline score. This is what actually filters repetition - not a
+learned background model.
+
+Compared with MOG2 background subtraction, frame differencing:
+  - Catches sudden global changes (lights on/off) instantly, on the very
+    frame they occur, instead of smoothing them away as the background model
+    relearns.
+  - Needs no warm-up for a background model (only a short history for the
+    baseline).
+  - Is cheap and fully GPU-accelerable (no CPU MOG2 bottleneck).
 """
 
 import numpy as np
@@ -16,253 +28,218 @@ import config
 
 
 class NoveltyDetector:
-    """Detects novel events using background subtraction and edge analysis.
-    
-    Hybrid approach: Uses GPU for grayscale conversion, thresholding, and
-    morphological operations, while keeping MOG2 background subtraction on CPU.
+    """Detects novel events using frame differencing and temporal spike analysis.
+
+    The motion signal is the fraction of the frame that changed between the
+    current and previous frame (after thresholding). A temporal spike detector
+    then flags only those frames whose change level spikes above the recent
+    baseline, filtering out steady repetitive motion.
     """
-    
+
     def __init__(self):
-        self._bg_subtractor = None
+        self._prev_gray = None  # Previous grayscale frame (downscaled), GPU tensor or CPU array
         self._motion_history = []
         self._history_size = config.NOVELTY_HISTORY_SIZE
         self._frame_count = 0  # Total frames seen (for warmup, not capped)
         self._device = "cuda" if torch.cuda.is_available() else "cpu"
         self._use_gpu = self._device == "cuda"
-    
+
     def load(self):
-        """Initialize the background subtractor and GPU resources."""
-        # MOG2 background subtractor (CPU - not GPU-accelerated in OpenCV)
-        # history=500: Number of frames for background model
-        # varThreshold=50: Squared Mahalanobis distance threshold
-        # detectShadows=True: Enable shadow detection
-        self._bg_subtractor = cv2.createBackgroundSubtractorMOG2(
-            history=config.NOVELTY_BG_HISTORY,
-            varThreshold=config.NOVELTY_VAR_THRESHOLD,
-            detectShadows=config.NOVELTY_DETECT_SHADOWS
-        )
-        
+        """Initialize detector state."""
+        self._prev_gray = None
+        self._motion_history = []
+        self._frame_count = 0
+
         if self._use_gpu:
             print(f"NoveltyDetector: Using GPU acceleration ({self._device})")
         else:
             print(f"NoveltyDetector: Using CPU (GPU not available)")
-        
+
         return True
-    
+
+    def reset_frame_state(self):
+        """Reset the previous-frame state (e.g. after seeking to a new segment).
+
+        The temporal history is preserved so the baseline stays valid.
+        """
+        self._prev_gray = None
+
     def detect_novelty(self, frame: np.ndarray) -> float:
         """Detect novelty in a single frame.
-        
-        Hybrid approach: Uses GPU for grayscale conversion, thresholding, and
-        morphological operations, while keeping MOG2 background subtraction on CPU.
-        
+
         Args:
             frame: Input frame (BGR format)
-            
+
         Returns:
             Novelty score (0.0 to 1.0), where 1.0 is highly novel
         """
-        if self._bg_subtractor is None:
-            raise RuntimeError("Detector not loaded. Call load() first.")
-        
         # Downscale before analysis: the novelty score is a fraction of
         # frame area, which is scale-invariant. Working at reduced
-        # resolution makes MOG2 (CPU) and GPU transfers much cheaper.
+        # resolution makes the diff and GPU transfers much cheaper.
         max_width = config.NOVELTY_MAX_WIDTH
         if frame.shape[1] > max_width:
             scale = max_width / frame.shape[1]
             frame = cv2.resize(
                 frame, (max_width, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA
             )
-        
+
         if self._use_gpu:
-            # GPU-accelerated path
             return self._detect_novelty_gpu(frame)
         else:
-            # CPU fallback path
             return self._detect_novelty_cpu(frame)
-    
+
     def _detect_novelty_gpu(self, frame: np.ndarray) -> float:
-        """GPU-accelerated novelty detection.
-        
-        Uses GPU for grayscale conversion, thresholding, and morphological operations.
-        MOG2 background subtraction remains on CPU (not GPU-accelerated in OpenCV).
-        """
+        """GPU-accelerated novelty detection via frame differencing."""
         # Convert to grayscale on GPU
-        frame_tensor = torch.from_numpy(frame).to(self._device)
-        
-        # Convert BGR to grayscale on GPU
-        # BGR -> RGB -> grayscale using luminosity method
+        frame_tensor = torch.from_numpy(frame).to(self._device).float()
         b, g, r = frame_tensor[..., 2], frame_tensor[..., 1], frame_tensor[..., 0]
-        gray_tensor = 0.299 * r + 0.587 * g + 0.114 * b
-        gray = gray_tensor.cpu().numpy().astype(np.uint8)
-        
-        # Apply background subtraction (CPU - MOG2 not GPU-accelerated)
-        fg_mask = self._bg_subtractor.apply(gray)
-        
-        # Remove shadows and apply morphological operations on GPU
-        fg_tensor = torch.from_numpy(fg_mask).to(self._device)
-        
-        # Threshold: remove shadows (shadow pixels have value 127 in MOG2)
-        fg_tensor = (fg_tensor > 200).float() * 255.0
-        
-        # Morphological operations on GPU
-        # Opening (erode then dilate) to remove noise, closing to fill holes
+        gray = 0.299 * r + 0.587 * g + 0.114 * b
+
+        # Frame difference: the set of pixels that changed since last frame
+        if self._prev_gray is not None:
+            diff = torch.abs(gray - self._prev_gray)
+        else:
+            diff = torch.zeros_like(gray)
+        self._prev_gray = gray
+
+        # Threshold the difference to get a change mask
+        mask = (diff > config.NOVELTY_DIFF_THRESHOLD).float() * 255.0
+
+        # Morphological cleanup: opening removes speckle, closing fills holes
         kernel_size = 5
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'erode')
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'dilate')
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'dilate')
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'erode')
-        
-        # Calculate motion area on GPU
-        motion_area = (fg_tensor > 0).float().mean().item()
-        
-        # Apply temporal regularization to dampen repetitive motion
-        novelty_score = self._apply_temporal_regularization(motion_area)
-        
-        return novelty_score
-    
+        mask = self._morphological_operation_gpu(mask, kernel_size, 'erode')
+        mask = self._morphological_operation_gpu(mask, kernel_size, 'dilate')
+        mask = self._morphological_operation_gpu(mask, kernel_size, 'dilate')
+        mask = self._morphological_operation_gpu(mask, kernel_size, 'erode')
+
+        # Fraction of the frame that changed
+        change_area = (mask > 0).float().mean().item()
+
+        # Temporal spike detection filters steady repetitive motion
+        return self._apply_temporal_regularization(change_area)
+
+    def _detect_novelty_cpu(self, frame: np.ndarray) -> float:
+        """CPU-based novelty detection via frame differencing (fallback)."""
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        if self._prev_gray is not None:
+            diff = cv2.absdiff(gray, self._prev_gray)
+        else:
+            diff = np.zeros_like(gray)
+        self._prev_gray = gray
+
+        _, mask = cv2.threshold(diff, config.NOVELTY_DIFF_THRESHOLD, 255, cv2.THRESH_BINARY)
+
+        kernel = np.ones((5, 5), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+        change_area = np.sum(mask > 0) / mask.size
+
+        return self._apply_temporal_regularization(change_area)
+
     def _morphological_operation_gpu(self, tensor: torch.Tensor, kernel_size: int, operation: str) -> torch.Tensor:
         """Perform morphological operation on GPU using pooling.
-        
+
         Dilation is a max filter, erosion is a min filter. These map exactly
-        onto F.max_pool2d / F.min_pool2d with a square kernel and no stride.
-        
-        Args:
-            tensor: Input tensor (H, W)
-            kernel_size: Size of the kernel
-            operation: 'dilate' or 'erode'
-            
-        Returns:
-            Result tensor
+        onto F.max_pool2d / min-pool (implemented as negated max-pool).
         """
-        # Add batch and channel dimensions for pooling
         input_tensor = tensor.unsqueeze(0).unsqueeze(0)
-        
+
         if operation == 'dilate':
             result = torch.nn.functional.max_pool2d(
                 input_tensor, kernel_size=kernel_size, stride=1, padding=kernel_size // 2
             )
         else:  # erode
-            # Erosion = negative of max-pool of negative (min_pool2d not in older torch)
             result = -torch.nn.functional.max_pool2d(
                 -input_tensor, kernel_size=kernel_size, stride=1, padding=kernel_size // 2
             )
-        
+
         return result.squeeze(0).squeeze(0)
-    
-    def _detect_novelty_cpu(self, frame: np.ndarray) -> float:
-        """CPU-based novelty detection (fallback).
-        
-        Uses OpenCV for all operations.
-        """
-        # Convert to grayscale for faster processing
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        
-        # Apply background subtraction
-        fg_mask = self._bg_subtractor.apply(gray)
-        
-        # Remove shadows (shadow pixels have value 127 in MOG2)
-        fg_mask = cv2.threshold(fg_mask, 200, 255, cv2.THRESH_BINARY)[1]
-        
-        # Apply morphological operations to clean up mask
-        kernel = np.ones((5, 5), np.uint8)
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel)
-        
-        # Calculate raw motion score based on foreground area
-        # This is the fraction of the frame that has motion
-        motion_area = np.sum(fg_mask > 0) / fg_mask.size
-        
-        # Apply temporal regularization to dampen repetitive motion
-        novelty_score = self._apply_temporal_regularization(motion_area)
-        
-        return novelty_score
-    
+
     def detect_batch(self, frames: list[np.ndarray]) -> list[float]:
-        """Run novelty detection on a batch of frames.
-        
+        """Run novelty detection on a batch of frames (in order).
+
         Args:
             frames: List of numpy arrays (BGR format)
-            
+
         Returns:
             List of novelty scores (0.0 to 1.0), one per frame.
         """
         return [self.detect_novelty(frame) for frame in frames]
-    
+
     def _apply_temporal_regularization(self, current_score: float) -> float:
-        """Apply temporal regularization to filter repetitive motion.
-        
-        The key insight: repetitive motion (trees, water) has a consistent
-        baseline level of motion area. Novel events (curtains, lights) cause
-        a SPIKE above that baseline. We detect the spike, not the absolute level.
-        
+        """Apply temporal spike detection to filter repetitive motion.
+
+        The key insight: repetitive motion (trees, water) produces a *steady*
+        level of frame difference. Novel events (lights, curtains, a person
+        entering) cause a SPIKE above that steady level. We detect the spike,
+        not the absolute level - so the same mechanism works whether the
+        underlying motion signal is frame difference or background subtraction.
+
         Guards against over-detection:
-        - Warmup: the MOG2 background model needs frames to learn. Until
-          enough history is available we score 0.0 (the model's early
-          foreground output is dominated by the scene, not real motion).
-        - Absolute floor: a spike only counts if the motion area exceeds
-          NOVELTY_MIN_MOTION_AREA, so tiny noise fluctuations on a stable
-          baseline never score.
-        
+        - Warmup: a short history is needed before the baseline/MAD are
+          meaningful. Until then we score 0.0.
+        - Absolute floor: a spike only counts if the change area exceeds
+          NOVELTY_MIN_MOTION_AREA, so tiny noise never scores.
+
         Args:
-            current_score: Current motion area score
-            
+            current_score: Current change-area score
+
         Returns:
             Regularized novelty score (0.0 to 1.0)
         """
-        # Add to history
+        self._frame_count += 1
+        
+        # Baseline and spread are computed from history *before* appending
+        # the current frame, so the event being tested is not part of the
+        # "normal" level it is judged against.
+        baseline = np.median(self._motion_history) if self._motion_history else 0.0
+        if self._motion_history:
+            mad = np.median(np.abs(np.array(self._motion_history) - baseline))
+        else:
+            mad = 0.0
+        
         self._motion_history.append(current_score)
         
-        # Keep only recent history
         if len(self._motion_history) > self._history_size:
             self._motion_history.pop(0)
         
-        self._frame_count += 1
-        
-        # During warmup, the background model is still learning - its
-        # foreground output is unreliable. Score 0 until it stabilizes.
+        # During warmup, the baseline is not yet meaningful. Score 0.
         if self._frame_count < config.NOVELTY_WARMUP_FRAMES:
             return 0.0
         
-        # Absolute floor: motion must be meaningful in the frame
+        # Absolute floor: change must be meaningful in the frame
         if current_score < config.NOVELTY_MIN_MOTION_AREA:
             return 0.0
         
-        # Calculate baseline (median of recent history) - this represents
-        # the "normal" level of repetitive motion
-        baseline = np.median(self._motion_history)
+        # A novel event is a spike well above the recent steady level. When
+        # motion is very stable (MAD ~ 0) the threshold would collapse to the
+        # baseline and let tiny noise through, so we also require a minimum
+        # relative rise (NOVELTY_SPIKE_FACTOR x baseline).
+        threshold = max(baseline + 5 * mad, baseline * config.NOVELTY_SPIKE_FACTOR)
         
-        # Calculate robust spread using MAD (Median Absolute Deviation)
-        # This is more robust than variance for this purpose
-        mad = np.median(np.abs(np.array(self._motion_history) - baseline))
+        if current_score <= threshold:
+            # At or below threshold - steady/normal change
+            return 0.0
         
-        # If the current score is significantly above the baseline,
-        # it's likely a novel event (spike detection)
-        # Use a conservative threshold: 5 * MAD above baseline.
-        # When motion is very stable (MAD ~ 0), the threshold collapses
-        # to the baseline and tiny noise spikes pass it, so we enforce a
-        # minimum relative rise (2x baseline) as well.
-        threshold = max(baseline + 5 * mad, baseline * 2)
-        
-        if current_score > threshold and threshold > 0:
-            # Novel event detected - score proportional to how far above threshold
-            # Scale so that 2x the threshold gives a score of ~0.8
+        if threshold > 0:
+            # Score proportional to how far above threshold; 2x threshold ~ 0.8
             novelty = (current_score - threshold) / threshold
             return min(1.0, novelty * 0.8)
-        else:
-            # At or below threshold - repetitive/normal motion
-            # No score for moderate variations, only clear spikes
-            return 0.0
-    
-    def get_model_info(self) -> dict:
-        """Return info about the loaded model."""
-        if self._bg_subtractor is None:
-            return {"loaded": False}
         
+        # Baseline ~ 0: the scene was static, so any change above the
+        # absolute floor is a genuine spike. Scale so a change area of
+        # ~0.05 (5% of the frame) scores 1.0.
+        return min(1.0, current_score / 0.05)
+
+    def get_model_info(self) -> dict:
+        """Return info about the detector."""
         return {
             "loaded": True,
-            "method": "MOG2 + Canny",
-            "history": config.NOVELTY_BG_HISTORY,
-            "var_threshold": config.NOVELTY_VAR_THRESHOLD,
-            "detect_shadows": config.NOVELTY_DETECT_SHADOWS,
+            "method": "Frame differencing + temporal spike detection",
+            "diff_threshold": config.NOVELTY_DIFF_THRESHOLD,
+            "warmup_frames": config.NOVELTY_WARMUP_FRAMES,
+            "min_motion_area": config.NOVELTY_MIN_MOTION_AREA,
+            "max_width": config.NOVELTY_MAX_WIDTH,
         }
