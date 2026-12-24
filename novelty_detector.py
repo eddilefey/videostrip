@@ -64,6 +64,16 @@ class NoveltyDetector:
         if self._bg_subtractor is None:
             raise RuntimeError("Detector not loaded. Call load() first.")
         
+        # Downscale before analysis: the novelty score is a fraction of
+        # frame area, which is scale-invariant. Working at reduced
+        # resolution makes MOG2 (CPU) and GPU transfers much cheaper.
+        max_width = config.NOVELTY_MAX_WIDTH
+        if frame.shape[1] > max_width:
+            scale = max_width / frame.shape[1]
+            frame = cv2.resize(
+                frame, (max_width, int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA
+            )
+        
         if self._use_gpu:
             # GPU-accelerated path
             return self._detect_novelty_gpu(frame)
