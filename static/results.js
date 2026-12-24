@@ -132,6 +132,7 @@ function renderSegments(report) {
 function updateDownloadLinks() {
     document.getElementById('download-video-btn').href = `/api/download/${jobId}/video`;
     document.getElementById('download-annotated-btn').href = `/api/download/${jobId}/annotated`;
+    document.getElementById('download-edge-annotated-btn').href = `/api/download/${jobId}/edge_annotated`;
     document.getElementById('download-json-btn').href = `/api/download/${jobId}/timecodes.json`;
     document.getElementById('download-txt-btn').href = `/api/download/${jobId}/timecodes.txt`;
 }

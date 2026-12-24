@@ -39,3 +39,14 @@ MEDIA_PATHS = [
 
 # Video file extensions to look for
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".mts", ".m2ts", ".mpg", ".mpeg"}
+
+# Novelty detection settings
+NOVELTY_DETECTION_ENABLED = False  # Enable/disable novelty detection
+NOVELTY_CONFIDENCE = 0.6           # Minimum novelty score to consider a detection (higher = fewer false positives)
+NOVELTY_HISTORY_SIZE = 100         # Frames to keep for temporal analysis
+NOVELTY_BG_HISTORY = 500           # MOG2 history (frames for background model)
+NOVELTY_VAR_THRESHOLD = 50         # MOG2 variance threshold
+NOVELTY_DETECT_SHADOWS = True      # Enable shadow detection
+
+# Novelty detection buffer (separate from YOLO buffer)
+NOVELTY_BUFFER_SECONDS = 3.0       # Buffer for novelty detection segments (smaller than YOLO)

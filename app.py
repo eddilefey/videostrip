@@ -42,12 +42,19 @@ def api_run():
     video_path = data.get("video_path")
     buffer_seconds = data.get("buffer_seconds", config.BUFFER_SECONDS)
     min_confidence = data.get("min_confidence", config.YOLO_CONFIDENCE)
+    detection_mode = data.get("detection_mode", "yolo")
+    novelty_buffer_seconds = data.get("novelty_buffer_seconds", config.NOVELTY_BUFFER_SECONDS)
+    novelty_min_confidence = data.get("novelty_min_confidence", config.NOVELTY_CONFIDENCE)
     
     if not video_path:
         return jsonify({"error": "video_path is required"}), 400
     
     if not os.path.exists(video_path):
         return jsonify({"error": f"File not found: {video_path}"}), 400
+    
+    # Validate detection mode
+    if detection_mode not in ["yolo", "novelty", "both"]:
+        return jsonify({"error": "detection_mode must be 'yolo', 'novelty', or 'both'"}), 400
     
     # Create output directory
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -61,7 +68,7 @@ def api_run():
     # Start processing in background thread
     thread = threading.Thread(
         target=run_pipeline,
-        args=(job_id, video_path, output_dir, buffer_seconds, min_confidence),
+        args=(job_id, video_path, output_dir, buffer_seconds, min_confidence, detection_mode, novelty_buffer_seconds, novelty_min_confidence),
         daemon=True,
     )
     thread.start()
@@ -252,6 +259,30 @@ def download_annotated_video(job_id):
         annotated_path,
         as_attachment=True,
         download_name="video_annotated.mp4",
+    )
+
+
+@app.route("/api/download/<job_id>/edge_annotated", methods=["GET"])
+def download_edge_annotated_video(job_id):
+    """Download the edge detector annotated video."""
+    # Try to get from memory first
+    status = get_job(job_id)
+    
+    if status:
+        data = status.get()
+        edge_annotated_path = data.get("edge_annotated_path")
+    else:
+        # Job not in memory, try to load from output directory
+        output_dir = os.path.join(config.OUTPUT_DIR, job_id)
+        edge_annotated_path = os.path.join(output_dir, "video_edge_annotated.mp4")
+    
+    if not edge_annotated_path or not os.path.exists(edge_annotated_path):
+        abort(404)
+    
+    return send_file(
+        edge_annotated_path,
+        as_attachment=True,
+        download_name="video_edge_annotated.mp4",
     )
 
 

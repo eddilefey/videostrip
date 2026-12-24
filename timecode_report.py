@@ -21,6 +21,7 @@ def generate_report(
     output_path: str,
     buffer_seconds: float,
     output_dir: str,
+    detection_mode: str = "yolo",
 ) -> dict:
     """Generate timecode report in JSON and text formats.
     
@@ -32,6 +33,7 @@ def generate_report(
         output_path: Path to the output video file.
         buffer_seconds: Maximum buffer applied to each segment.
         output_dir: Directory to write report files to.
+        detection_mode: Detection mode used ("yolo", "novelty", or "both").
         
     Returns:
         Dict with the report data.
@@ -73,7 +75,6 @@ def generate_report(
             "max_confidence": round(max_confidence, 3),
             "detected_frame_count": detected_frame_count,
         })
-    
     # Build report
     report = {
         "generated_at": datetime.now().isoformat(),
@@ -85,6 +86,7 @@ def generate_report(
         "source_codec": source_metadata.get("codec", ""),
         "source_size_gb": source_metadata.get("size_gb", 0),
         "buffer_seconds": buffer_seconds,
+        "detection_mode": detection_mode,
         "total_segments": len(segments),
         "total_person_time": round(total_person_time, 3),
         "total_person_time_formatted": format_duration(total_person_time),
@@ -120,6 +122,7 @@ def _format_text_report(report: dict) -> str:
     lines.append(f"Resolution: {report['source_resolution']}")
     lines.append(f"Codec: {report['source_codec']}")
     lines.append(f"Source size: {report['source_size_gb']} GB")
+    lines.append(f"Detection Mode: {report.get('detection_mode', 'yolo')}")
     lines.append(f"Max Buffer: {report['buffer_seconds']}s")
     lines.append("")
     lines.append(f"Total segments: {report['total_segments']}")
@@ -133,7 +136,7 @@ def _format_text_report(report: dict) -> str:
     lines.append("")
     
     if not report["segments"]:
-        lines.append("  (no person segments detected)")
+        lines.append("  (no segments detected)")
     else:
         lines.append(f"  {'#':>3} | {'In Timecode':>15} | {'Out Timecode':>15} | {'Duration':>10} | {'Detected Window':>30}")
         lines.append(f"  {'---':>3}-+-{'-'*15}-+-{'-'*15}-+-{'-'*10}-+-{'-'*30}")

@@ -11,6 +11,7 @@ const videoFiles = document.getElementById('video-files');
 const manualPath = document.getElementById('manual-path');
 const bufferSeconds = document.getElementById('buffer-seconds');
 const minConfidence = document.getElementById('min-confidence');
+const detectionMode = document.getElementById('detection-mode');
 const startBtn = document.getElementById('start-btn');
 const cancelBtn = document.getElementById('cancel-btn');
 const progressSection = document.getElementById('progress-section');
@@ -22,6 +23,10 @@ const resultsSummary = document.getElementById('results-summary');
 const errorBanner = document.getElementById('error-banner');
 const driveFilter = document.getElementById('drive-filter');
 const driveCheckboxes = document.getElementById('drive-checkboxes');
+const noveltySettings = document.getElementById('novelty-settings');
+const noveltyBufferSeconds = document.getElementById('novelty-buffer-seconds');
+const noveltyMinConfidence = document.getElementById('novelty-min-confidence');
+const yoloSettings = document.getElementById('yolo-settings');
 
 // Store all media data
 let allMedia = [];
@@ -38,6 +43,7 @@ manualPath.addEventListener('input', onManualPathChange);
 startBtn.addEventListener('click', startProcessing);
 cancelBtn.addEventListener('click', cancelProcessing);
 document.getElementById('server-stop-btn').addEventListener('click', stopServer);
+detectionMode.addEventListener('change', updateNoveltySettingsVisibility);
 
 function showError(message) {
     errorBanner.textContent = message;
@@ -166,6 +172,24 @@ function onManualPathChange() {
     videoFiles.querySelectorAll('.video-item').forEach(i => i.classList.remove('selected'));
 }
 
+function updateNoveltySettingsVisibility() {
+    const mode = detectionMode.value;
+    
+    // Show/hide YOLO settings
+    if (mode === 'yolo' || mode === 'both') {
+        yoloSettings.style.display = 'block';
+    } else {
+        yoloSettings.style.display = 'none';
+    }
+    
+    // Show/hide novelty settings
+    if (mode === 'novelty' || mode === 'both') {
+        noveltySettings.style.display = 'block';
+    } else {
+        noveltySettings.style.display = 'none';
+    }
+}
+
 async function startProcessing() {
     if (!selectedVideoPath) {
         showError('Please select a video file or enter a path');
@@ -178,14 +202,23 @@ async function startProcessing() {
     resultsSection.style.display = 'none';
     
     try {
+        const requestBody = {
+            video_path: selectedVideoPath,
+            buffer_seconds: parseFloat(bufferSeconds.value) || 5,
+            min_confidence: parseFloat(minConfidence.value) || 0.5,
+            detection_mode: detectionMode.value,
+        };
+        
+        // Add novelty-specific settings if in novelty or both mode
+        if (detectionMode.value === 'novelty' || detectionMode.value === 'both') {
+            requestBody.novelty_buffer_seconds = parseFloat(noveltyBufferSeconds.value) || 3;
+            requestBody.novelty_min_confidence = parseFloat(noveltyMinConfidence.value) || 0.6;
+        }
+        
         const response = await fetch('/api/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                video_path: selectedVideoPath,
-                buffer_seconds: parseFloat(bufferSeconds.value) || 5,
-                min_confidence: parseFloat(minConfidence.value) || 0.5,
-            }),
+            body: JSON.stringify(requestBody),
         });
         
         const data = await response.json();

@@ -48,14 +48,42 @@
             <section id="settings-section" class="card">
                 <h2>2. Settings</h2>
                 <div class="form-group">
-                    <label for="buffer-seconds">Max Buffer (seconds):</label>
-                    <input type="number" id="buffer-seconds" value="8" min="0" max="30" step="0.5">
-                    <span class="hint">Maximum buffer for a 100% confident detection. Actual buffer scales with detection confidence.</span>
+                    <label for="detection-mode">Detection Mode:</label>
+                    <select id="detection-mode">
+                        <option value="yolo">YOLO (Person Detection)</option>
+                        <option value="novelty">Novelty (Edge Detection)</option>
+                        <option value="both">Both (OR Logic)</option>
+                    </select>
+                    <span class="hint">YOLO: Detect people only. Novelty: Detect motion/novel events. Both: Either detector can trigger a segment.</span>
                 </div>
-                <div class="form-group">
-                    <label for="min-confidence">Min Threshold (0.0 - 1.0):</label>
-                    <input type="number" id="min-confidence" value="0.6" min="0" max="1" step="0.05">
-                    <span class="hint">Minimum confidence required to consider a detection valid. Lower = more sensitive (more false positives), Higher = more strict (may miss some detections).</span>
+                <!-- YOLO-specific settings (shown when yolo or both mode is selected) -->
+                <div id="yolo-settings">
+                    <h3>YOLO Detection Settings</h3>
+                    <div class="form-group">
+                        <label for="buffer-seconds">Max Buffer (seconds):</label>
+                        <input type="number" id="buffer-seconds" value="8" min="0" max="30" step="0.5">
+                        <span class="hint">Maximum buffer for a 100% confident detection. Actual buffer scales with detection confidence.</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="min-confidence">Min Threshold (0.0 - 1.0):</label>
+                        <input type="number" id="min-confidence" value="0.6" min="0" max="1" step="0.05">
+                        <span class="hint">Minimum confidence required to consider a detection valid. Lower = more sensitive (more false positives), Higher = more strict (may miss some detections).</span>
+                    </div>
+                </div>
+                
+                <!-- Novelty-specific settings (shown when novelty or both mode is selected) -->
+                <div id="novelty-settings" style="display:none;">
+                    <h3>Novelty Detection Settings</h3>
+                    <div class="form-group">
+                        <label for="novelty-buffer-seconds">Novelty Max Buffer (seconds):</label>
+                        <input type="number" id="novelty-buffer-seconds" value="3" min="0" max="30" step="0.5">
+                        <span class="hint">Buffer for novelty detection segments. Typically smaller than YOLO buffer.</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="novelty-min-confidence">Novelty Min Threshold (0.0 - 1.0):</label>
+                        <input type="number" id="novelty-min-confidence" value="0.6" min="0" max="1" step="0.05">
+                        <span class="hint">Minimum novelty score required. Higher = fewer false positives from repetitive motion.</span>
+                    </div>
                 </div>
             </section>
 
