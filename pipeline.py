@@ -162,6 +162,12 @@ def run_pipeline(
         status.update(message="Extracting and detecting...")
         detections = []
         start_time = time.time()
+        # Effective threshold used by the segment builder (must match what
+        # build_segments uses, so the "detections" count reflects real segments)
+        if detection_mode in ["novelty", "both"]:
+            effective_min_confidence = novelty_min_confidence if novelty_min_confidence is not None else config.NOVELTY_CONFIDENCE
+        else:
+            effective_min_confidence = min_confidence if min_confidence is not None else config.YOLO_CONFIDENCE
         detection_count = 0  # Running counter instead of O(n) sum
         last_progress_time = start_time
         last_progress_frame = 0
@@ -189,7 +195,7 @@ def run_pipeline(
                 detections.extend(batch_detections)
                 
                 # Count detections in this batch (O(batch_size) not O(n))
-                detection_count += sum(1 for d in batch_detections if d > 0)
+                detection_count += sum(1 for d in batch_detections if d >= effective_min_confidence)
                 
                 frame_count += len(batch)
                 

@@ -44,6 +44,8 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".mts", ".m2ts", ".mpg", ".m
 NOVELTY_DETECTION_ENABLED = False  # Enable/disable novelty detection
 NOVELTY_CONFIDENCE = 0.6           # Minimum novelty score to consider a detection (higher = fewer false positives)
 NOVELTY_HISTORY_SIZE = 100         # Frames to keep for temporal analysis
+NOVELTY_WARMUP_FRAMES = 150        # Frames to let MOG2 learn the background before scoring
+NOVELTY_MIN_MOTION_AREA = 0.005    # Minimum fraction of frame with motion for a spike to count
 NOVELTY_BG_HISTORY = 500           # MOG2 history (frames for background model)
 NOVELTY_VAR_THRESHOLD = 50         # MOG2 variance threshold
 NOVELTY_DETECT_SHADOWS = True      # Enable shadow detection

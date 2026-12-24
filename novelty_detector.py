@@ -26,6 +26,7 @@ class NoveltyDetector:
         self._bg_subtractor = None
         self._motion_history = []
         self._history_size = config.NOVELTY_HISTORY_SIZE
+        self._frame_count = 0  # Total frames seen (for warmup, not capped)
         self._device = "cuda" if torch.cuda.is_available() else "cpu"
         self._use_gpu = self._device == "cuda"
     
@@ -95,14 +96,12 @@ class NoveltyDetector:
         fg_tensor = (fg_tensor > 200).float() * 255.0
         
         # Morphological operations on GPU
-        # Dilation followed by erosion (opening) to remove noise
+        # Opening (erode then dilate) to remove noise, closing to fill holes
         kernel_size = 5
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'dilate')
-        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'erode')
-        
-        # Erosion followed by dilation (closing) to fill holes
         fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'erode')
         fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'dilate')
+        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'dilate')
+        fg_tensor = self._morphological_operation_gpu(fg_tensor, kernel_size, 'erode')
         
         # Calculate motion area on GPU
         motion_area = (fg_tensor > 0).float().mean().item()
@@ -113,7 +112,10 @@ class NoveltyDetector:
         return novelty_score
     
     def _morphological_operation_gpu(self, tensor: torch.Tensor, kernel_size: int, operation: str) -> torch.Tensor:
-        """Perform morphological operation on GPU using convolution.
+        """Perform morphological operation on GPU using pooling.
+        
+        Dilation is a max filter, erosion is a min filter. These map exactly
+        onto F.max_pool2d / F.min_pool2d with a square kernel and no stride.
         
         Args:
             tensor: Input tensor (H, W)
@@ -123,23 +125,20 @@ class NoveltyDetector:
         Returns:
             Result tensor
         """
-        # Create kernel (all ones for dilation, all zeros for erosion)
-        kernel = torch.ones(1, 1, kernel_size, kernel_size, device=tensor.device)
-        
-        # Add batch and channel dimensions for convolution
+        # Add batch and channel dimensions for pooling
         input_tensor = tensor.unsqueeze(0).unsqueeze(0)
         
         if operation == 'dilate':
-            # Dilation: max filter
-            result = torch.nn.functional.conv2d(input_tensor, kernel, padding=kernel_size//2)
-            result = result.squeeze(0).squeeze(0)
+            result = torch.nn.functional.max_pool2d(
+                input_tensor, kernel_size=kernel_size, stride=1, padding=kernel_size // 2
+            )
         else:  # erode
-            # Erosion: min filter (implemented as negative dilation of negative)
-            neg_tensor = -input_tensor
-            result = torch.nn.functional.conv2d(neg_tensor, kernel, padding=kernel_size//2)
-            result = -result.squeeze(0).squeeze(0)
+            # Erosion = negative of max-pool of negative (min_pool2d not in older torch)
+            result = -torch.nn.functional.max_pool2d(
+                -input_tensor, kernel_size=kernel_size, stride=1, padding=kernel_size // 2
+            )
         
-        return result
+        return result.squeeze(0).squeeze(0)
     
     def _detect_novelty_cpu(self, frame: np.ndarray) -> float:
         """CPU-based novelty detection (fallback).
@@ -187,6 +186,14 @@ class NoveltyDetector:
         baseline level of motion area. Novel events (curtains, lights) cause
         a SPIKE above that baseline. We detect the spike, not the absolute level.
         
+        Guards against over-detection:
+        - Warmup: the MOG2 background model needs frames to learn. Until
+          enough history is available we score 0.0 (the model's early
+          foreground output is dominated by the scene, not real motion).
+        - Absolute floor: a spike only counts if the motion area exceeds
+          NOVELTY_MIN_MOTION_AREA, so tiny noise fluctuations on a stable
+          baseline never score.
+        
         Args:
             current_score: Current motion area score
             
@@ -200,10 +207,16 @@ class NoveltyDetector:
         if len(self._motion_history) > self._history_size:
             self._motion_history.pop(0)
         
-        # Need minimum history for temporal analysis
-        if len(self._motion_history) < 30:
-            # During warmup, be conservative - only flag clear motion
-            return min(1.0, current_score * 2)
+        self._frame_count += 1
+        
+        # During warmup, the background model is still learning - its
+        # foreground output is unreliable. Score 0 until it stabilizes.
+        if self._frame_count < config.NOVELTY_WARMUP_FRAMES:
+            return 0.0
+        
+        # Absolute floor: motion must be meaningful in the frame
+        if current_score < config.NOVELTY_MIN_MOTION_AREA:
+            return 0.0
         
         # Calculate baseline (median of recent history) - this represents
         # the "normal" level of repetitive motion
@@ -215,9 +228,11 @@ class NoveltyDetector:
         
         # If the current score is significantly above the baseline,
         # it's likely a novel event (spike detection)
-        # Use a more conservative threshold: 5 * MAD above baseline
-        # This reduces false positives from small variations
-        threshold = baseline + 5 * mad
+        # Use a conservative threshold: 5 * MAD above baseline.
+        # When motion is very stable (MAD ~ 0), the threshold collapses
+        # to the baseline and tiny noise spikes pass it, so we enforce a
+        # minimum relative rise (2x baseline) as well.
+        threshold = max(baseline + 5 * mad, baseline * 2)
         
         if current_score > threshold and threshold > 0:
             # Novel event detected - score proportional to how far above threshold
