@@ -65,9 +65,14 @@ class EdgeAnnotatedOutput:
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         
-        # Create video writer
+        # Create video writer with split-screen dimensions (2x width + label bar height)
+        # Split-screen: original (left) + edge visualization (right)
+        # Plus 40px label bar at top
+        output_width = width * 2
+        output_height = height + 40  # Add space for label bar
+        
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
+        out = cv2.VideoWriter(output_path, fourcc, fps, (output_width, output_height))
         
         if not out.isOpened():
             print(f"Error: Could not create output video {output_path}")
@@ -124,13 +129,17 @@ class EdgeAnnotatedOutput:
         return output_path
     
     def _create_edge_visualization(self, frame: np.ndarray) -> np.ndarray:
-        """Create visualization showing edge detection and novelty analysis.
+        """Create visualization showing original image alongside edge detection and novelty analysis.
+        
+        Creates a split-screen view:
+        - Left side: Original frame (unmodified)
+        - Right side: Edge detection visualization with novelty overlay
         
         Args:
             frame: Input frame (BGR format)
             
         Returns:
-            Annotated frame with edge detection visualization
+            Annotated frame with split-screen visualization
         """
         # Convert to grayscale
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -152,43 +161,61 @@ class EdgeAnnotatedOutput:
         # Calculate novelty score
         novelty_score = self._novelty_detector.detect_novelty(frame)
         
-        # Create visualization overlay
+        # Create edge visualization overlay on original frame
         visualization = frame.copy()
         
-        # Color code:
-        # - Background model (what MOG2 considers background): blue tint
-        # - Dampened repetitive motion: yellow/orange
-        # - Novel motion detected: red/green
+        # Overlay edges in bright green on the original image
+        # This preserves the original image while showing edge data
+        edge_overlay = visualization.copy()
+        edge_overlay[edges > 0] = [0, 255, 0]  # Bright green for edges
         
-        # Create background visualization (blue tint where background is stable)
-        bg_stable = cv2.threshold(fg_mask, 10, 255, cv2.THRESH_BINARY_INV)[1]
-        visualization[bg_stable > 0] = [255, 100, 100]  # Blue tint for stable background
-        
-        # Create edge visualization (yellow for edges)
-        edge_colored = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
-        edge_colored[edges > 0] = [0, 255, 255]  # Yellow for edges
-        
-        # Blend edges with visualization
-        visualization = cv2.addWeighted(visualization, 0.7, edge_colored, 0.3, 0)
+        # Blend edges with original image (subtle overlay)
+        visualization = cv2.addWeighted(visualization, 0.7, edge_overlay, 0.3, 0)
         
         # Color code based on novelty score
         if novelty_score > config.NOVELTY_CONFIDENCE:
-            # Novel motion detected - highlight with red overlay
+            # Novel motion detected - highlight with red overlay on motion areas
             overlay = visualization.copy()
             overlay[fg_mask > 0] = [0, 0, 255]  # Red for novel motion
             visualization = cv2.addWeighted(visualization, 0.6, overlay, 0.4, 0)
         elif novelty_score > 0.1:
-            # Dampened repetitive motion - subtle yellow tint
+            # Dampened repetitive motion - subtle yellow tint on motion areas
             overlay = visualization.copy()
             overlay[fg_mask > 0] = [0, 255, 255]  # Yellow for dampened motion
             visualization = cv2.addWeighted(visualization, 0.8, overlay, 0.2, 0)
         
-        # Draw novelty score text
-        score_text = f"Novelty: {novelty_score:.2f}"
-        cv2.putText(visualization, score_text, (10, 30),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        # Create split-screen: left = original, right = edge visualization
+        h, w = frame.shape[:2]
         
-        return visualization
+        # Original frame (left side)
+        original = frame.copy()
+        
+        # Edge visualization (right side)
+        edge_vis = visualization.copy()
+        
+        # Concatenate horizontally
+        combined = np.hstack([original, edge_vis])
+        
+        # Add labels
+        label_height = 40
+        label_bar = np.zeros((label_height, w * 2, 3), dtype=np.uint8)
+        label_bar[:] = [40, 40, 40]  # Dark gray background
+        
+        # Add text labels
+        cv2.putText(label_bar, "ORIGINAL", (w // 2 - 60, 28),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        cv2.putText(label_bar, "EDGE DETECTION", (w + w // 2 - 100, 28),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        
+        # Add novelty score to the right side
+        score_text = f"Novelty: {novelty_score:.2f}"
+        cv2.putText(label_bar, score_text, (w + w // 2 - 80, 28),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+        
+        # Combine label bar with video
+        final = np.vstack([label_bar, combined])
+        
+        return final
     
     def _draw_timecode(self, frame: np.ndarray, timecode: str) -> np.ndarray:
         """Draw timecode in bottom right corner.
